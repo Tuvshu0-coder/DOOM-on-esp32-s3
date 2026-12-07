@@ -1,1 +1,98 @@
-"# DOOM-on-esp32-s3" 
+# DOOM on an ESP32-S3 touch screen, played with a PS4 controller
+
+- `doom_esp32s3/`: DOOM for the VIEWE **UEDX17320019E-WB-A** (ESP32-S3, 1.9" 320x170, 8 MB PSRAM, 16 MB flash).
+  It uses [doomgeneric](https://github.com/ozkl/doomgeneric) (GPLv2) and runs at 320x200, squashed to 320x170. No sound (the board has no speaker).
+- `controller_bridge/`: runs on a second, **original ESP32** (not S2/S3/C3: the DualShock 4 needs Bluetooth Classic).
+  It reads the controller and sends its state to the S3 over one UART wire.
+
+```
+DualShock 4 ))) Bluetooth ))) ESP32 (bridge) GPIO17 TX ──────► GPIO18  ESP32-S3 (screen)
+                                             GND ───────────── GND
+```
+
+## Wiring
+
+| Bridge ESP32 | S3 board |
+| --- | --- |
+| GPIO17 | GPIO18 (header J3, pin 8) |
+| GND | GND (J3 pin 13 or 14) |
+
+Power each board from its own USB port, or feed the bridge's 5V/VIN from S3 J3 pin 12 (USB-5V).
+
+## Tested with
+
+Arduino IDE, esp32 core **2.0.17**, GFX Library for Arduino **1.4.7**, PS4Controller **1.1.0** (all three are already installed on this PC).
+Both sketches compile. They have not been run on the hardware yet.
+
+## 1. Flash the S3 (DOOM)
+
+Tools menu:
+
+| Setting | Value |
+| --- | --- |
+| Board | ESP32S3 Dev Module |
+| CPU Frequency | 240MHz (WiFi) |
+| Flash Mode | QIO 80MHz |
+| Flash Size | **16MB (128Mb)** |
+| PSRAM | **OPI PSRAM** |
+| Partition Scheme | any (the sketch's own `partitions.csv` replaces it) |
+
+Upload `doom_esp32s3/doom_esp32s3.ino`. If the upload doesn't start, hold **BOOT**, press **RST** and release BOOT.
+
+## 2. Flash the WAD (game data)
+
+The game data is not in this repository. Use `doom1.wad` (the free shareware episode), or your own `doom.wad`.
+For `doom2.wad`, change `WAD_NAME` in `doom_esp32s3.ino` to `"doom2.wad"`. The WAD partition is 12 MB.
+
+Flash it to address `0x400000` (it stays there across sketch uploads). Run this in PowerShell, replacing `COM5` with your port:
+
+```powershell
+& "$env:LOCALAPPDATA\Arduino15\packages\esp32\tools\esptool_py\4.5.1\esptool.exe" --chip esp32s3 --port COM5 --baud 921600 write_flash 0x400000 doom1.wad
+```
+
+Or use `tools/flash_download_tool` with `doom1.wad` @ `0x400000`.
+If the WAD is missing, the screen tells you so instead of starting.
+
+## 3. Flash the bridge ESP32
+
+Board **ESP32 Dev Module**. Upload `controller_bridge/controller_bridge.ino`.
+
+### Pairing the DualShock 4
+
+A DS4 only connects to the Bluetooth MAC it is paired with. Pick one:
+
+- **Use the ESP32's MAC:** open Serial Monitor (115200). The bridge prints `Bluetooth MAC: xx:xx:...`.
+  Connect the controller to the PC by USB and write that MAC into it as "Master" with **SixaxisPairTool**.
+- **Use the controller's current MAC:** read the "Current Master" MAC with SixaxisPairTool (or use your PS4 console's
+  Bluetooth MAC). Put it in `PS4_HOST_MAC` in `controller_bridge.ino` and upload again.
+
+Then press the PS button. Serial Monitor prints `Controller connected` and the light bar stops flashing.
+
+## Controls
+
+| DualShock 4 | DOOM |
+| --- | --- |
+| Left stick | move forward/back, strafe |
+| Right stick (left/right) | turn |
+| D-pad | forward/back, turn, menu navigation |
+| R2 / R1 | fire |
+| ✕ Cross | use / open doors, menu select, "yes" in prompts |
+| ▢ Square / L2 | run (hold) |
+| ◯ Circle | next weapon |
+| L1 | previous weapon |
+| △ Triangle | automap |
+| Options | menu |
+
+If the bridge goes quiet for 0.5 s (wire off, bridge reset), every key is released so the player stops.
+
+## Limits
+
+- No saves or config: there is no writable file system.
+- No sound.
+- Quitting from the menu restarts the board.
+
+## Changes to doomgeneric
+
+Desktop backends (`doomgeneric_*.c`, SDL/Allegro sound) are removed. In `r_plane.c`, `visplanes` (85 KB) is heap-allocated
+instead of static, because Doom's static arrays did not fit the S3's internal RAM.
+`build_opt.h` builds Doom in 8-bit palette mode at 320x200.
