@@ -1,18 +1,21 @@
 /*******************************************************************************
- * PS4 DualShock 4 -> UART bridge for the DOOM ESP32-S3 screen.
+ * PS4 DualShock 4 -> ESP-NOW (WiFi) bridge for the DOOM ESP32-S3 screen.
  * Runs on an original ESP32 (needs Bluetooth Classic; the S3 only has BLE).
  *
- * Every 20 ms it sends one 8-byte packet on GPIO17 (TX):
+ * Every 20 ms it broadcasts one 8-byte ESP-NOW packet:
  *   0xA5, buttons lo, buttons hi, LX, LY, RX, RY, XOR of bytes 1..6
  * Sticks are int8 (-128..127, up = +). Button bits: see the list in loop().
  * While no controller is connected it sends all zeros, so the S3 releases every key.
  *
- * Wiring: this GPIO17 -> S3 GPIO18, GND -> GND.
+ * No wires: the S3 listens for these broadcasts. Both boards stay on WiFi channel 1.
+ * Board: ESP32 Dev Module, Partition Scheme "Huge APP" (Bluetooth + WiFi don't fit the default 1.2 MB).
  ******************************************************************************/
 
 #include "src/PS4Controller/PS4Controller.h"  // PS4-esp32 2.1 (aed3), the version that connected before
 #include "esp_bt_device.h"
 #include "esp_gap_bt_api.h"
+#include <WiFi.h>
+#include <esp_now.h>
 
 #if !CONFIG_IDF_TARGET_ESP32
 #error "Set Tools > Board to 'ESP32 Dev Module'. The DualShock 4 needs Bluetooth Classic, which only the original ESP32 has (not S2/S3/C3)."
@@ -23,9 +26,9 @@
 // into the controller with SixaxisPairTool.
 #define PS4_HOST_MAC ""
 
-#define TX_PIN 17
-#define RX_PIN 16  // unused, Serial2 just needs one
 #define SEND_EVERY_MS 20
+
+static const uint8_t BROADCAST[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 static void removePairedDevices() {
   uint8_t paired[20][6];
@@ -36,7 +39,12 @@ static void removePairedDevices() {
 
 void setup() {
   Serial.begin(115200);
-  Serial2.begin(115200, SERIAL_8N1, RX_PIN, TX_PIN);
+
+  // WiFi before Bluetooth: ESP-NOW needs the radio in station mode, not joined to any network.
+  WiFi.mode(WIFI_STA);
+  esp_now_peer_info_t peer = {};
+  memcpy(peer.peer_addr, BROADCAST, 6);
+  if (esp_now_init() != ESP_OK || esp_now_add_peer(&peer) != ESP_OK) Serial.println("ESP-NOW failed to start");
 
   if (strlen(PS4_HOST_MAC) ? PS4.begin(PS4_HOST_MAC) : PS4.begin()) {
     removePairedDevices();  // stale bonds stop the DS4 from reconnecting
@@ -76,6 +84,6 @@ void loop() {
     packet[6] = PS4.RStickY();
   }
   for (int i = 1; i < 7; i++) packet[7] ^= packet[i];
-  Serial2.write(packet, sizeof(packet));
+  esp_now_send(BROADCAST, packet, sizeof(packet));
   delay(SEND_EVERY_MS);
 }

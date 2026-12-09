@@ -3,7 +3,7 @@
  * Engine: doomgeneric (src/doomgeneric, GPLv2).
  *
  * - The WAD is read from the "wad" flash partition (see partitions.csv / README).
- * - Input comes over UART from the controller_bridge ESP32 (PS4 DualShock 4).
+ * - Input comes over ESP-NOW (WiFi broadcast) from the controller_bridge ESP32 (PS4 DualShock 4).
  * - Doom draws 320x200; it is squashed to 320x170 to fill the screen.
  ******************************************************************************/
 
@@ -12,6 +12,8 @@
 #include <sys/stat.h>
 #include "esp_partition.h"
 #include "esp_vfs.h"
+#include <WiFi.h>
+#include <esp_now.h>
 #include "src/doomgeneric/doomgeneric.h"
 #include "src/doomgeneric/doomkeys.h"
 
@@ -22,8 +24,6 @@ SET_LOOP_TASK_STACK_SIZE(32 * 1024);
 #define SCREEN_HEIGHT 170
 #define TFT_BL        38
 
-#define PAD_RX_PIN    18     // J3 pin 8. Wire the bridge ESP32's TX (GPIO17) here, plus GND.
-#define PAD_BAUD      115200
 #define PAD_TIMEOUT_MS 500   // no packet for this long = release every key
 #define STICK_DEADZONE 50    // of 127
 
@@ -180,25 +180,38 @@ static uint32_t heldKeys(uint16_t b, int8_t lx, int8_t ly, int8_t rx) {
 
 static uint32_t keysNow, keysSent, lastPacketMs;
 
+// ESP-NOW receive runs on the WiFi task (core 0); Doom reads on core 1.
+static portMUX_TYPE padLock = portMUX_INITIALIZER_UNLOCKED;
+static uint8_t padPacket[8];
+static bool padNew;
+static uint32_t packetsSeen;
+
+static void onPadPacket(const uint8_t *, const uint8_t *data, int len) {
+  // Other ESP-NOW broadcasts nearby fail the length, header or checksum check.
+  if (len != 8 || data[0] != 0xA5) return;
+  uint8_t check = 0;
+  for (int i = 1; i < 7; i++) check ^= data[i];
+  if (check != data[7]) return;
+  portENTER_CRITICAL(&padLock);
+  memcpy(padPacket, data, 8);
+  padNew = true;
+  packetsSeen++;
+  portEXIT_CRITICAL(&padLock);
+}
+
 static void pollController() {
-  static uint8_t packet[8];
-  static int len = 0;
-  static uint32_t bytesSeen, packetsOk, lastReportMs;
-  if (millis() - lastReportMs > 5000) {  // wiring check, shows on the USB serial port
-    printf("controller link: %u bytes, %u good packets\n", (unsigned)bytesSeen, (unsigned)packetsOk);
+  static uint32_t lastReportMs;
+  if (millis() - lastReportMs > 5000) {  // link check, shows on the USB serial port
+    printf("controller link: %u packets\n", (unsigned)packetsSeen);
     lastReportMs = millis();
   }
-  while (Serial1.available()) {
-    uint8_t byte = Serial1.read();
-    bytesSeen++;
-    if (len == 0 && byte != 0xA5) continue;
-    packet[len++] = byte;
-    if (len < 8) continue;
-    len = 0;
-    uint8_t check = 0;
-    for (int i = 1; i < 7; i++) check ^= packet[i];
-    if (check != packet[7]) continue;
-    packetsOk++;
+  uint8_t packet[8];
+  portENTER_CRITICAL(&padLock);
+  bool fresh = padNew;
+  memcpy(packet, padPacket, 8);
+  padNew = false;
+  portEXIT_CRITICAL(&padLock);
+  if (fresh) {
     keysNow = heldKeys(packet[1] | packet[2] << 8, (int8_t)packet[3], (int8_t)packet[4], (int8_t)packet[5]);
     lastPacketMs = millis();
   }
@@ -251,7 +264,9 @@ void DG_SetWindowTitle(const char *) {}
 
 void setup() {
   Serial.begin(115200);
-  Serial1.begin(PAD_BAUD, SERIAL_8N1, PAD_RX_PIN, -1);
+  WiFi.mode(WIFI_STA);  // ESP-NOW only; not joined to any network
+  if (esp_now_init() != ESP_OK) Serial.println("ESP-NOW failed to start");
+  esp_now_register_recv_cb(onPadPacket);
 
   display->begin(80000000);
   display->invertDisplay(true);

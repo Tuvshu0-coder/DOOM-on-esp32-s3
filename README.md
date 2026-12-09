@@ -3,21 +3,14 @@
 - `doom_esp32s3/`: DOOM for the VIEWE **UEDX17320019E-WB-A** (ESP32-S3, 1.9" 320x170, 8 MB PSRAM, 16 MB flash).
   It uses [doomgeneric](https://github.com/ozkl/doomgeneric) (GPLv2) and runs at 320x200, squashed to 320x170. No sound (the board has no speaker).
 - `controller_bridge/`: runs on a second, **original ESP32** (not S2/S3/C3: the DualShock 4 needs Bluetooth Classic).
-  It reads the controller and sends its state to the S3 over one UART wire.
+  It reads the controller and broadcasts its state to the S3 over ESP-NOW (WiFi, no router, no wires).
 
 ```
-DualShock 4 ))) Bluetooth ))) ESP32 (bridge) GPIO17 TX ──────► GPIO18  ESP32-S3 (screen)
-                                             GND ───────────── GND
+DualShock 4 ))) Bluetooth ))) ESP32 (bridge) ))) ESP-NOW ))) ESP32-S3 (screen)
 ```
 
-## Wiring
-
-| Bridge ESP32 | S3 board |
-| --- | --- |
-| GPIO17 | GPIO18 (header J3, pin 8) |
-| GND | GND (J3 pin 13 or 14) |
-
-Power each board from its own USB port, or feed the bridge's 5V/VIN from S3 J3 pin 12 (USB-5V).
+No wiring between the boards: just power each one (USB or any 5V supply).
+The S3 prints `controller link: N packets` on its USB serial port every 5 s (about 250 per 5 s when the bridge is on).
 
 ## Tested with
 
@@ -56,7 +49,8 @@ If the WAD is missing, the screen tells you so instead of starting.
 
 ## 3. Flash the bridge ESP32
 
-Board **ESP32 Dev Module**. Upload `controller_bridge/controller_bridge.ino`.
+Board **ESP32 Dev Module**, Partition Scheme **Huge APP (3MB No OTA/1MB SPIFFS)**
+(Bluetooth + WiFi make the sketch 1.47 MB, too big for the default). Upload `controller_bridge/controller_bridge.ino`.
 
 ### Pairing the DualShock 4
 
@@ -86,7 +80,7 @@ After pressing PS, Serial Monitor prints `Controller connected` and the light ba
 | △ Triangle | automap |
 | Options | menu |
 
-If the bridge goes quiet for 0.5 s (wire off, bridge reset), every key is released so the player stops.
+If the bridge goes quiet for 0.5 s (out of range, bridge off), every key is released so the player stops.
 
 ## Limits
 
