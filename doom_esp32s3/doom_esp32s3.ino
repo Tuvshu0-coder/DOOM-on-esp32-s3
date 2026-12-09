@@ -183,8 +183,14 @@ static uint32_t keysNow, keysSent, lastPacketMs;
 static void pollController() {
   static uint8_t packet[8];
   static int len = 0;
+  static uint32_t bytesSeen, packetsOk, lastReportMs;
+  if (millis() - lastReportMs > 5000) {  // wiring check, shows on the USB serial port
+    printf("controller link: %u bytes, %u good packets\n", (unsigned)bytesSeen, (unsigned)packetsOk);
+    lastReportMs = millis();
+  }
   while (Serial1.available()) {
     uint8_t byte = Serial1.read();
+    bytesSeen++;
     if (len == 0 && byte != 0xA5) continue;
     packet[len++] = byte;
     if (len < 8) continue;
@@ -192,6 +198,7 @@ static void pollController() {
     uint8_t check = 0;
     for (int i = 1; i < 7; i++) check ^= packet[i];
     if (check != packet[7]) continue;
+    packetsOk++;
     keysNow = heldKeys(packet[1] | packet[2] << 8, (int8_t)packet[3], (int8_t)packet[4], (int8_t)packet[5]);
     lastPacketMs = millis();
   }

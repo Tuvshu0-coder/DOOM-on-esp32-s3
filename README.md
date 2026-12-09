@@ -21,8 +21,9 @@ Power each board from its own USB port, or feed the bridge's 5V/VIN from S3 J3 p
 
 ## Tested with
 
-Arduino IDE, esp32 core **2.0.17**, GFX Library for Arduino **1.4.7**, PS4Controller **1.1.0** (all three are already installed on this PC).
-Both sketches compile. They have not been run on the hardware yet.
+Arduino IDE, esp32 core **2.0.17**, GFX Library for Arduino **1.4.7**. The bridge carries its own copy of
+PS4-esp32 **2.1** (aed3) in `controller_bridge/src/PS4Controller`, so the installed PS4Controller library is not used.
+Runs on the hardware: DOOM plays, and the DualShock 4 connects to the bridge.
 
 ## 1. Flash the S3 (DOOM)
 
@@ -59,14 +60,16 @@ Board **ESP32 Dev Module**. Upload `controller_bridge/controller_bridge.ino`.
 
 ### Pairing the DualShock 4
 
-A DS4 only connects to the Bluetooth MAC it is paired with. Pick one:
+A DS4 only connects to the Bluetooth MAC it is paired with.
 
-- **Use the ESP32's MAC:** open Serial Monitor (115200). The bridge prints `Bluetooth MAC: xx:xx:...`.
-  Connect the controller to the PC by USB and write that MAC into it as "Master" with **SixaxisPairTool**.
-- **Use the controller's current MAC:** read the "Current Master" MAC with SixaxisPairTool (or use your PS4 console's
-  Bluetooth MAC). Put it in `PS4_HOST_MAC` in `controller_bridge.ino` and upload again.
+1. Open Serial Monitor (115200). The bridge prints its own `Bluetooth MAC: xx:xx:...` (this bridge: `d4:8c:49:e4:89:1e`).
+2. Connect the controller to the PC by USB and write that MAC into it as "Master" with **SixaxisPairTool**.
+3. Unplug the USB cable and press the PS button.
 
-Then press the PS button. Serial Monitor prints `Controller connected` and the light bar stops flashing.
+Borrowing another device's MAC via `PS4_HOST_MAC` did not work here: the controller still held the pairing key of the
+old device. Leave `PS4_HOST_MAC` empty.
+
+After pressing PS, Serial Monitor prints `Controller connected` and the light bar stops flashing.
 
 ## Controls
 
