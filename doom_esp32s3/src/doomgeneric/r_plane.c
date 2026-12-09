@@ -93,7 +93,9 @@ fixed_t			cachedystep[SCREENHEIGHT];
 //
 void R_InitPlanes (void)
 {
-    visplanes = Z_Malloc(MAXVISPLANES * sizeof(*visplanes), PU_STATIC, NULL);
+    // calloc: Doom relies on untouched bottom[] entries being 0, as they were in the static array
+    visplanes = calloc(MAXVISPLANES, sizeof(*visplanes));
+    if (!visplanes) I_Error("R_InitPlanes: out of memory");
 }
 
 

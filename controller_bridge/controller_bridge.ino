@@ -10,7 +10,7 @@
  * Wiring: this GPIO17 -> S3 GPIO18, GND -> GND.
  ******************************************************************************/
 
-#include <PS4Controller.h>
+#include "src/PS4Controller/PS4Controller.h"  // PS4-esp32 2.1 (aed3), the version that connected before
 #include "esp_bt_device.h"
 #include "esp_gap_bt_api.h"
 
@@ -21,7 +21,7 @@
 // The MAC your DualShock 4 is paired to (the one SixaxisPairTool shows as "Current Master").
 // Leave "" to use this ESP32's own Bluetooth MAC instead (printed at boot): then write that MAC
 // into the controller with SixaxisPairTool.
-#define PS4_HOST_MAC "78:e3:6d:09:23:d6"
+#define PS4_HOST_MAC ""
 
 #define TX_PIN 17
 #define RX_PIN 16  // unused, Serial2 just needs one
