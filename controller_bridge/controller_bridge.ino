@@ -14,10 +14,14 @@
 #include "esp_bt_device.h"
 #include "esp_gap_bt_api.h"
 
+#if !CONFIG_IDF_TARGET_ESP32
+#error "Set Tools > Board to 'ESP32 Dev Module'. The DualShock 4 needs Bluetooth Classic, which only the original ESP32 has (not S2/S3/C3)."
+#endif
+
 // The MAC your DualShock 4 is paired to (the one SixaxisPairTool shows as "Current Master").
 // Leave "" to use this ESP32's own Bluetooth MAC instead (printed at boot): then write that MAC
 // into the controller with SixaxisPairTool.
-#define PS4_HOST_MAC ""
+#define PS4_HOST_MAC "78:e3:6d:09:23:d6"
 
 #define TX_PIN 17
 #define RX_PIN 16  // unused, Serial2 just needs one
