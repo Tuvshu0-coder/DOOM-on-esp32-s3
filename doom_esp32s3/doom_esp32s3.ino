@@ -156,12 +156,12 @@ static const uint8_t doomKeys[] = {
   KEY_FIRE, KEY_USE, KEY_ENTER, KEY_RSHIFT, KEY_TAB, KEY_ESCAPE, KEY_NEXT_WEAPON, KEY_PREV_WEAPON,
 };
 
-static uint32_t heldKeys(uint16_t b, int8_t lx, int8_t ly, int8_t rx) {
+static uint32_t heldKeys(uint16_t b, int8_t lx, int8_t ly) {
   bool keys[] = {
     (b & PAD_UP) || ly > STICK_DEADZONE,               // forward / menu up
     (b & PAD_DOWN) || ly < -STICK_DEADZONE,            // back / menu down
-    (b & PAD_LEFT) || rx < -STICK_DEADZONE,            // turn left
-    (b & PAD_RIGHT) || rx > STICK_DEADZONE,            // turn right
+    (b & PAD_LEFT) != 0,                               // turn left (right stick turns via turnSpeed)
+    (b & PAD_RIGHT) != 0,                              // turn right
     lx < -STICK_DEADZONE,                              // strafe left
     lx > STICK_DEADZONE,                               // strafe right
     (b & (PAD_R2 | PAD_R1)) != 0,                      // fire
@@ -180,11 +180,28 @@ static uint32_t heldKeys(uint16_t b, int8_t lx, int8_t ly, int8_t rx) {
 
 static uint32_t keysNow, keysSent, lastPacketMs;
 
+// Right stick -> Doom mouse turning: analog and instant, unlike turn keys, which turn slowly for 6 tics.
+#define TURN_DEADZONE 12
+#define TURN_MAX      160  // x8 = 1280 angle units/tic, Doom's fast keyboard turn
+static int turnSpeed;
+
+static int stickToTurn(int8_t rx) {
+  int d = abs(rx) - TURN_DEADZONE;
+  if (d <= 0) return 0;
+  int speed = TURN_MAX * d * d / ((127 - TURN_DEADZONE) * (127 - TURN_DEADZONE));  // squared: fine aim near center
+  return rx > 0 ? speed : -speed;
+}
+
+struct DoomEvent { int type, data1, data2, data3, data4; };  // event_t, d_event.h
+extern "C" void D_PostEvent(DoomEvent *ev);
+#define DOOM_EV_MOUSE 2
+
 // ESP-NOW receive runs on the WiFi task (core 0); Doom reads on core 1.
 static portMUX_TYPE padLock = portMUX_INITIALIZER_UNLOCKED;
 static uint8_t padPacket[8];
 static bool padNew;
-static uint32_t packetsSeen;
+static uint32_t packetsSeen, lastPacketAtMs, maxPacketGapMs;
+static uint32_t framesDrawn, pushMicros;  // perf check
 
 static void onPadPacket(const uint8_t *, const uint8_t *data, int len) {
   // Other ESP-NOW broadcasts nearby fail the length, header or checksum check.
@@ -196,13 +213,21 @@ static void onPadPacket(const uint8_t *, const uint8_t *data, int len) {
   memcpy(padPacket, data, 8);
   padNew = true;
   packetsSeen++;
+  uint32_t now = millis();
+  if (lastPacketAtMs && now - lastPacketAtMs > maxPacketGapMs) maxPacketGapMs = now - lastPacketAtMs;
+  lastPacketAtMs = now;
   portEXIT_CRITICAL(&padLock);
 }
 
 static void pollController() {
   static uint32_t lastReportMs;
   if (millis() - lastReportMs > 5000) {  // link check, shows on the USB serial port
-    printf("controller link: %u packets\n", (unsigned)packetsSeen);
+    printf("controller link: %u packets, max gap %u ms | %.1f fps, screen push %u ms/frame\n",
+           (unsigned)packetsSeen, (unsigned)maxPacketGapMs, framesDrawn * 1000.0 / (millis() - lastReportMs),
+           framesDrawn ? (unsigned)(pushMicros / framesDrawn / 1000) : 0);
+    maxPacketGapMs = 0;
+    framesDrawn = 0;
+    pushMicros = 0;
     lastReportMs = millis();
   }
   uint8_t packet[8];
@@ -212,10 +237,11 @@ static void pollController() {
   padNew = false;
   portEXIT_CRITICAL(&padLock);
   if (fresh) {
-    keysNow = heldKeys(packet[1] | packet[2] << 8, (int8_t)packet[3], (int8_t)packet[4], (int8_t)packet[5]);
+    keysNow = heldKeys(packet[1] | packet[2] << 8, (int8_t)packet[3], (int8_t)packet[4]);
+    turnSpeed = stickToTurn((int8_t)packet[5]);
     lastPacketMs = millis();
   }
-  if (millis() - lastPacketMs > PAD_TIMEOUT_MS) keysNow = 0;
+  if (millis() - lastPacketMs > PAD_TIMEOUT_MS) keysNow = 0, turnSpeed = 0;
 }
 
 // ---- doomgeneric platform functions -------------------------------------------------------------
@@ -240,7 +266,10 @@ void DG_DrawFrame() {
     uint16_t *dst = frame + y * SCREEN_WIDTH;
     for (int x = 0; x < SCREEN_WIDTH; x++) dst[x] = palette565[src[x]];
   }
+  uint32_t start = micros();
   display->draw16bitRGBBitmap(0, 0, frame, SCREEN_WIDTH, SCREEN_HEIGHT);
+  pushMicros += micros() - start;
+  framesDrawn++;
 }
 
 void DG_SleepMs(uint32_t ms) { delay(ms); }
@@ -250,7 +279,14 @@ uint32_t DG_GetTicksMs() { return millis(); }
 int DG_GetKey(int *pressed, unsigned char *key) {
   pollController();
   uint32_t changed = keysNow ^ keysSent;
-  if (!changed) return 0;
+  if (!changed) {
+    // Doom drains keys once per tic, so this runs once per tic: post that tic's turn.
+    if (turnSpeed) {
+      DoomEvent ev = {DOOM_EV_MOUSE, 0, turnSpeed, 0, 0};
+      D_PostEvent(&ev);
+    }
+    return 0;
+  }
   int bit = __builtin_ctz(changed);
   keysSent ^= 1u << bit;
   *pressed = (keysNow >> bit) & 1;
@@ -265,6 +301,7 @@ void DG_SetWindowTitle(const char *) {}
 void setup() {
   Serial.begin(115200);
   WiFi.mode(WIFI_STA);  // ESP-NOW only; not joined to any network
+  WiFi.setSleep(false);  // power save sleeps the radio between beacons and drops most controller packets
   if (esp_now_init() != ESP_OK) Serial.println("ESP-NOW failed to start");
   esp_now_register_recv_cb(onPadPacket);
 

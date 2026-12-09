@@ -2,7 +2,7 @@
  * PS4 DualShock 4 -> ESP-NOW (WiFi) bridge for the DOOM ESP32-S3 screen.
  * Runs on an original ESP32 (needs Bluetooth Classic; the S3 only has BLE).
  *
- * Every 20 ms it broadcasts one 8-byte ESP-NOW packet:
+ * On every change (at most every 4 ms), and every 20 ms anyway, it broadcasts one 8-byte ESP-NOW packet:
  *   0xA5, buttons lo, buttons hi, LX, LY, RX, RY, XOR of bytes 1..6
  * Sticks are int8 (-128..127, up = +). Button bits: see the list in loop().
  * While no controller is connected it sends all zeros, so the S3 releases every key.
@@ -16,6 +16,7 @@
 #include "esp_gap_bt_api.h"
 #include <WiFi.h>
 #include <esp_now.h>
+#include <esp_coexist.h>
 
 #if !CONFIG_IDF_TARGET_ESP32
 #error "Set Tools > Board to 'ESP32 Dev Module'. The DualShock 4 needs Bluetooth Classic, which only the original ESP32 has (not S2/S3/C3)."
@@ -26,9 +27,19 @@
 // into the controller with SixaxisPairTool.
 #define PS4_HOST_MAC ""
 
-#define SEND_EVERY_MS 20
+#define MIN_GAP_MS    4   // fastest send rate while the controller changes
+#define KEEPALIVE_MS  20  // resend unchanged state this often, so the S3 knows we're alive
 
 static const uint8_t BROADCAST[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+static volatile uint32_t sentOk, sentFailed;
+static uint32_t sendErrors;
+// One packet in flight at a time: Bluetooth leaves WiFi ~65 sends/s, and a queue would only hold stale states.
+static volatile bool inFlight;
+
+static void onSent(const uint8_t *, esp_now_send_status_t status) {
+  if (status == ESP_NOW_SEND_SUCCESS) sentOk++; else sentFailed++;
+  inFlight = false;
+}
 
 static void removePairedDevices() {
   uint8_t paired[20][6];
@@ -45,6 +56,9 @@ void setup() {
   esp_now_peer_info_t peer = {};
   memcpy(peer.peer_addr, BROADCAST, 6);
   if (esp_now_init() != ESP_OK || esp_now_add_peer(&peer) != ESP_OK) Serial.println("ESP-NOW failed to start");
+  esp_now_register_send_cb(onSent);
+  // The radio is shared: by default Bluetooth starves the ESP-NOW sends while the DS4 is connected.
+  esp_coex_preference_set(ESP_COEX_PREFER_WIFI);
 
   if (strlen(PS4_HOST_MAC) ? PS4.begin(PS4_HOST_MAC) : PS4.begin()) {
     removePairedDevices();  // stale bonds stop the DS4 from reconnecting
@@ -84,6 +98,23 @@ void loop() {
     packet[6] = PS4.RStickY();
   }
   for (int i = 1; i < 7; i++) packet[7] ^= packet[i];
-  esp_now_send(BROADCAST, packet, sizeof(packet));
-  delay(SEND_EVERY_MS);
+  // Send a change at once (at most every MIN_GAP_MS), otherwise repeat every KEEPALIVE_MS.
+  static uint8_t lastSent[8];
+  static uint32_t lastSendMs;
+  uint32_t now = millis();
+  bool changed = memcmp(packet, lastSent, sizeof(packet)) != 0;
+  if (inFlight && now - lastSendMs > 100) inFlight = false;  // a lost send callback must not stop us forever
+  if (!inFlight && ((changed && now - lastSendMs >= MIN_GAP_MS) || now - lastSendMs >= KEEPALIVE_MS)) {
+    inFlight = true;
+    if (esp_now_send(BROADCAST, packet, sizeof(packet)) != ESP_OK) sendErrors++, inFlight = false;
+    memcpy(lastSent, packet, sizeof(packet));
+    lastSendMs = now;
+  }
+
+  static uint32_t lastReportMs;
+  if (millis() - lastReportMs > 5000) {
+    Serial.printf("ESP-NOW: %u sent, %u failed, %u send errors\n", (unsigned)sentOk, (unsigned)sentFailed, (unsigned)sendErrors);
+    lastReportMs = millis();
+  }
+  delay(1);
 }

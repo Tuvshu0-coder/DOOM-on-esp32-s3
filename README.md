@@ -84,8 +84,12 @@ If the bridge goes quiet for 0.5 s (out of range, bridge off), every key is rele
 
 ## Limits
 
-- No saves or config: there is no writable file system.
+- No saves or config: there is no writable file system. Saving from the menu restarts the board.
 - No sound.
+- Input can freeze for up to a few seconds. The bridge has one radio for both Bluetooth (controller) and
+  ESP-NOW, and while the DS4 is connected Bluetooth takes most of the airtime: the bridge reports packets as
+  sent that the S3 never receives. Two wires (bridge GPIO17 → S3 GPIO18, GND ↔ GND) with a UART link would fix
+  this, but the wireless link was kept by choice.
 - Quitting from the menu restarts the board.
 
 ## Changes to doomgeneric
